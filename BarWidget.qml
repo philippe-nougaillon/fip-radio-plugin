@@ -107,9 +107,9 @@ BarWidget {
     var next = !root.autoRefresh
     root.autoRefreshOverride = next
     if (root.bar && root.bar.shell && typeof root.bar.shell.updateEntryInline === "function") {
-      var entry = { id: root.moduleName }
+      const entry = { id: root.moduleName }
       if (root.settings && typeof root.settings === "object") {
-        for (var key in root.settings) {
+        for (const key in root.settings) {
           if (key !== "id") entry[key] = root.settings[key]
         }
       }

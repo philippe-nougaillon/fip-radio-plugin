@@ -56,6 +56,14 @@ omarchy bar set phil.fip-radio station fip_jazz
 omarchy bar set phil.fip-radio refreshSeconds 20
 ```
 
+## Dependencies
+
+All runtime tools are standard on Omarchy (no extra packages required):
+
+- `curl` — fetches FIP live metadata over HTTPS
+- `wl-copy` (`wl-clipboard`) — copies tracks to the Wayland clipboard when requested
+- `xdg-open` (`xdg-utils`) — opens FIP's *Titres diffusés* page in the default browser
+
 ## Network Access
 
 When enabled, the plugin periodically fetches live track metadata over HTTPS (`--proto =https --tlsv1.2`) from Radio France's public livemeta endpoint (`https://api.radiofrance.fr/livemeta/pull/<stationId>`) using `curl` with an 8-second timeout and a 64 KiB response-size limit. When the popup card is open, cover artwork is loaded on demand from `https://www.radiofrance.fr/pikapi/images/<uuid>/240x240`. Background refresh can be disabled at any time from the toggle switch in the popup card or via `autoRefresh: false`.
