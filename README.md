@@ -2,6 +2,14 @@
 
 An [Omarchy](https://omarchy.org/) shell bar widget plugin that shows what song is currently on air on [FIP Radio](https://www.radiofrance.fr/fip/titres-diffuses) (Radio France), with a now-playing popup card and recent broadcast history.
 
+![FIP Radio now-playing popup card](screenshots/now-playing-popup.png)
+
+*Now-playing popup card anchored to the Omarchy bar with cover art, quick actions, recent tracks, and auto-refresh toggle (shown using the [Mondrian Theme](https://github.com/philippe-nougaillon/omarchy-mondrian-theme)).*
+
+![FIP Radio bar widget and live tooltip](screenshots/bar-tooltip.png)
+
+*Bar indicator with live hover tooltip showing the station, current track, artist, album, and release year.*
+
 ## Features
 
 - **Live bar indicator** showing the song currently on air (`Title · Artist`), or the active show during hosted live programs.
@@ -36,6 +44,7 @@ omarchy plugin remove phil.fip-radio
 - **Right-click** or **middle-click** the bar widget to refresh immediately.
 - **Hover** over the bar widget for a full tooltip with station, track, artist, album, and year.
 - Inside the popup, **click any recently played track** to copy `Title — Artist` to the clipboard.
+- Control the widget from scripts or keybindings via IPC: `omarchy-shell phil.fip-radio toggle` (also supports `open`, `close`, and `refresh`).
 
 ## Configuration
 

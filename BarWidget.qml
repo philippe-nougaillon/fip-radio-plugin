@@ -97,6 +97,14 @@ BarWidget {
     popupOpen = false
   }
 
+  ShellIpc {
+    target: root.moduleName === "phil.fip-radio" ? "phil.fip-radio" : ""
+    function open(): void { root.popupOpen = true }
+    function close(): void { root.close() }
+    function toggle(): void { root.popupOpen = !root.popupOpen }
+    function refresh(): string { root.broadcast("refresh"); return "ok" }
+  }
+
   function formatTrackTime(timestampSec) {
     var sec = Number(timestampSec || 0)
     if (!isFinite(sec) || sec <= 0) return ""
