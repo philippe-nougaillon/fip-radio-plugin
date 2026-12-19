@@ -4,7 +4,11 @@ An [Omarchy](https://omarchy.org/) shell bar widget plugin that shows what song 
 
 ![FIP Radio now-playing popup card](screenshots/now-playing-popup.png)
 
-*Now-playing popup card anchored to the Omarchy bar with cover art, quick actions, recent tracks, and auto-refresh toggle (shown using the [Mondrian Theme](https://github.com/philippe-nougaillon/omarchy-mondrian-theme)).*
+*Now-playing popup card anchored to the Omarchy bar with On air / Favorites tabs, cover art, heart favorite buttons, quick actions, recent tracks, and auto-refresh toggle (shown using the [Mondrian Theme](https://github.com/philippe-nougaillon/omarchy-mondrian-theme)).*
+
+![FIP Radio favorites tab](screenshots/favorites-popup.png)
+
+*Favorites tab listing saved tracks with artist, album, release year, saved date, click-to-copy, copy-all, and remove actions.*
 
 ![FIP Radio bar widget and live tooltip](screenshots/bar-tooltip.png)
 
@@ -14,7 +18,8 @@ An [Omarchy](https://omarchy.org/) shell bar widget plugin that shows what song 
 
 - **Live bar indicator** showing the song currently on air (`Title · Artist`), or the active show during hosted live programs.
 - **Now-playing popup card** with album/show cover art (loaded lazily only while open), title, artist, album, release year, and recently played tracks.
-- **Quick actions** to refresh immediately, copy the current (or any recent) track to the clipboard via `wl-copy`, or open FIP's *Titres diffusés* page in your browser.
+- **Quick actions** to favorite/unfavorite the current or any recent track, refresh immediately, copy a track to the clipboard via `wl-copy`, or open FIP's *Titres diffusés* page in your browser.
+- **Saved favorites** tab inside the popup to browse, copy (individually or all at once), and remove saved tracks, stored locally as JSON in `~/.local/share/fip-radio/favorites.json` (respecting `$XDG_DATA_HOME`).
 - **Supports FIP & all 12 FIP webradios** (`fip`, `fip_rock`, `fip_jazz`, `fip_groove`, `fip_world`, `fip_nouveautes`, `fip_reggae`, `fip_electro`, `fip_metal`, `fip_pop`, `fip_hiphop`, `fip_sacre_francais`, `fip_cultes`).
 - **Configurable background refresh** with an inline toggle switch in the popup card.
 - **Safe by design**: all remote text is rendered with `Text.PlainText`, markup is neutralized for tooltips and labels, cover art URLs are built strictly from validated Radio France UUIDs, external commands use argv arrays without shell interpolation, and responses are bounded in size.
@@ -43,8 +48,9 @@ omarchy plugin remove phil.fip-radio
 - **Left-click** the bar widget to open or close the now-playing popup card.
 - **Right-click** or **middle-click** the bar widget to refresh immediately.
 - **Hover** over the bar widget for a full tooltip with station, track, artist, album, and year.
-- Inside the popup, **click any recently played track** to copy `Title — Artist` to the clipboard.
-- Control the widget from scripts or keybindings via IPC: `omarchy-shell phil.fip-radio toggle` (also supports `open`, `close`, and `refresh`).
+- Inside the popup, **click the heart button** on the current track or any recently played track to save or remove it from favorites, and switch to the **Favorites** tab to browse, copy, or remove saved tracks.
+- Inside the popup, **click any recently played or favorite track** to copy `Title — Artist` to the clipboard.
+- Control the widget from scripts or keybindings via IPC: `omarchy-shell phil.fip-radio toggle` (also supports `open`, `close`, `refresh`, `favorite`, and `favorites`).
 
 ## Configuration
 

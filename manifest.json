@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "phil.fip-radio",
   "name": "FIP Radio",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "phil",
   "license": "MIT",
   "description": "Shows the song currently on air on FIP Radio with a now-playing popup card.",

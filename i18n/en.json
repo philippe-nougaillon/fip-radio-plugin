@@ -22,5 +22,20 @@
   "popup.copyTooltip": "Copy track to clipboard",
   "popup.copied": "Copied",
   "popup.openPageTooltip": "Open FIP titres diffusés",
-  "popup.clickToCopy": "Click a track to copy"
+  "popup.clickToCopy": "Click a track to copy",
+  "popup.tabLive": "On air",
+  "popup.tabFavorites": "Favorites",
+  "popup.tabFavoritesCount": "Favorites (%1)",
+  "popup.addFavoriteTooltip": "Add to favorites",
+  "popup.removeFavoriteTooltip": "Remove from favorites",
+  "popup.addedToFavorites": "Saved to favorites",
+  "popup.removedFromFavorites": "Removed from favorites",
+  "popup.favoritesCount": {
+    "one": "%1 saved track",
+    "other": "%1 saved tracks"
+  },
+  "popup.copyAllFavoritesTooltip": "Copy all favorites to clipboard",
+  "popup.copiedAll": "Copied all",
+  "popup.noFavorites": "No favorite tracks yet.",
+  "popup.noFavoritesHint": "Click the heart on the current track or a recent track to save it here."
 }

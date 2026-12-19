@@ -10,6 +10,8 @@ var MAX_ARTIST_LENGTH = 120
 var MAX_ALBUM_LENGTH = 120
 var MAX_LABEL_LENGTH = 80
 var MAX_RECENT_TRACKS = 3
+var MAX_FAVORITES = 200
+var MAX_FAVORITES_FILE_LENGTH = 262144
 var MIN_TIMESTAMP_SEC = 1500000000
 var MAX_FUTURE_SKEW_SEC = 86400 * 2
 var MIN_RELEASE_YEAR = 1900
@@ -327,6 +329,177 @@ function formatTooltipText(stationName, title, artist, album, year, isSong, fetc
   return neutralizeMarkup(showTpl.replace("%1", safeStation).replace("%2", showDesc), 200)
 }
 
+function validateSavedAtMs(rawMs, nowMs) {
+  var n = Number(rawMs)
+  if (!isFinite(n) || n < MIN_TIMESTAMP_SEC * 1000) {
+    var fallback = Number(nowMs)
+    return isFinite(fallback) && fallback >= MIN_TIMESTAMP_SEC * 1000 ? Math.floor(fallback) : 0
+  }
+  var now = Number(nowMs === undefined || nowMs === null ? Date.now() : nowMs)
+  if (isFinite(now) && n > now + MAX_FUTURE_SKEW_SEC * 1000) return Math.floor(now)
+  return Math.floor(n)
+}
+
+function favoriteKey(title, artist) {
+  var safeTitle = neutralizeMarkup(title, MAX_TITLE_LENGTH).toLowerCase()
+  var safeArtist = neutralizeMarkup(artist, MAX_ARTIST_LENGTH).toLowerCase()
+  if (safeTitle === "" && safeArtist === "") return ""
+  return safeTitle + "\u0000" + safeArtist
+}
+
+function normalizeFavorite(raw, nowMs) {
+  if (!raw || typeof raw !== "object") return null
+  var title = neutralizeMarkup(raw.title, MAX_TITLE_LENGTH)
+  var artist = neutralizeMarkup(raw.artist, MAX_ARTIST_LENGTH)
+  if (title === "" && artist === "") return null
+  if (title === "") {
+    title = artist
+    artist = ""
+  }
+
+  var isSong = raw.isSong !== false
+  var album = isSong ? neutralizeMarkup(raw.album, MAX_ALBUM_LENGTH) : ""
+  var year = isSong ? validateYear(raw.year) : 0
+  var station = resolveStation(raw.station)
+  var savedAt = validateSavedAtMs(raw.savedAt, nowMs)
+
+  return {
+    title: title,
+    artist: artist,
+    album: album,
+    year: year,
+    isSong: isSong,
+    station: station.key,
+    stationName: station.name,
+    savedAt: savedAt
+  }
+}
+
+function parseFavoritesJson(raw, nowMs) {
+  var text = String(raw === undefined || raw === null ? "" : raw)
+  if (text === "" || text.length > MAX_FAVORITES_FILE_LENGTH) return []
+
+  try {
+    var parsed = JSON.parse(text)
+    if (!Array.isArray(parsed)) return []
+
+    var out = []
+    var seen = {}
+    for (var i = 0; i < parsed.length && out.length < MAX_FAVORITES; i++) {
+      var item = normalizeFavorite(parsed[i], nowMs)
+      if (!item) continue
+      var key = favoriteKey(item.title, item.artist)
+      if (key === "" || seen[key]) continue
+      seen[key] = true
+      out.push(item)
+    }
+    return out
+  } catch (e) {
+    return []
+  }
+}
+
+function serializeFavorites(favorites) {
+  var list = Array.isArray(favorites) ? favorites : []
+  var out = []
+  var seen = {}
+  for (var i = 0; i < list.length && out.length < MAX_FAVORITES; i++) {
+    var item = normalizeFavorite(list[i], list[i] && list[i].savedAt)
+    if (!item) continue
+    var key = favoriteKey(item.title, item.artist)
+    if (key === "" || seen[key]) continue
+    seen[key] = true
+    out.push(item)
+  }
+  return JSON.stringify(out, null, 2) + "\n"
+}
+
+function isFavorited(favorites, title, artist) {
+  if (!Array.isArray(favorites) || favorites.length === 0) return false
+  var targetKey = favoriteKey(title, artist)
+  if (targetKey === "") return false
+  for (var i = 0; i < favorites.length; i++) {
+    var item = favorites[i]
+    if (!item) continue
+    if (favoriteKey(item.title, item.artist) === targetKey) return true
+  }
+  return false
+}
+
+function toggleFavorite(favorites, track, stationKey, nowMs) {
+  var list = Array.isArray(favorites) ? favorites.slice() : []
+  if (!track || typeof track !== "object") return { favorites: list, added: false }
+
+  var normalized = normalizeFavorite({
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    year: track.year,
+    isSong: track.isSong,
+    station: track.station || stationKey,
+    savedAt: nowMs === undefined || nowMs === null ? Date.now() : nowMs
+  }, nowMs)
+  if (!normalized) return { favorites: list, added: false }
+
+  var targetKey = favoriteKey(normalized.title, normalized.artist)
+  var next = []
+  var existed = false
+  for (var i = 0; i < list.length; i++) {
+    var item = list[i]
+    if (!item) continue
+    if (favoriteKey(item.title, item.artist) === targetKey) {
+      existed = true
+      continue
+    }
+    next.push(item)
+  }
+
+  if (existed) {
+    return { favorites: next, added: false }
+  }
+
+  next.unshift(normalized)
+  if (next.length > MAX_FAVORITES) next = next.slice(0, MAX_FAVORITES)
+  return { favorites: next, added: true }
+}
+
+function removeFavorite(favorites, title, artist) {
+  var list = Array.isArray(favorites) ? favorites : []
+  var targetKey = favoriteKey(title, artist)
+  if (targetKey === "") return list.slice()
+  var next = []
+  for (var i = 0; i < list.length; i++) {
+    var item = list[i]
+    if (!item) continue
+    if (favoriteKey(item.title, item.artist) === targetKey) continue
+    next.push(item)
+  }
+  return next
+}
+
+function formatFavoriteSubtitle(artist, album, year, stationName) {
+  var safeArtist = neutralizeMarkup(artist, MAX_ARTIST_LENGTH)
+  var albumLine = formatAlbumLine(album, year)
+  var safeStation = neutralizeMarkup(stationName, 40)
+  var parts = []
+  if (safeArtist !== "") parts.push(safeArtist)
+  if (albumLine !== "") parts.push(albumLine)
+  else if (safeArtist === "" && safeStation !== "") parts.push(safeStation)
+  return parts.join(" · ")
+}
+
+function formatFavoritesForCopy(favorites) {
+  if (!Array.isArray(favorites) || favorites.length === 0) return ""
+  var lines = []
+  for (var i = 0; i < favorites.length; i++) {
+    var item = favorites[i]
+    if (!item) continue
+    var line = formatCopyText(item.title, item.artist, item.isSong !== false)
+    if (line !== "") lines.push(line)
+  }
+  return lines.join("\n")
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     MAX_RESPONSE_LENGTH: MAX_RESPONSE_LENGTH,
@@ -340,6 +513,8 @@ if (typeof module !== "undefined") {
     MAX_ARTIST_LENGTH: MAX_ARTIST_LENGTH,
     MAX_ALBUM_LENGTH: MAX_ALBUM_LENGTH,
     MAX_RECENT_TRACKS: MAX_RECENT_TRACKS,
+    MAX_FAVORITES: MAX_FAVORITES,
+    MAX_FAVORITES_FILE_LENGTH: MAX_FAVORITES_FILE_LENGTH,
     STATIONS: STATIONS,
     resolveStation: resolveStation,
     livemetaUrl: livemetaUrl,
@@ -355,6 +530,15 @@ if (typeof module !== "undefined") {
     formatBarLabel: formatBarLabel,
     formatAlbumLine: formatAlbumLine,
     formatCopyText: formatCopyText,
-    formatTooltipText: formatTooltipText
+    formatTooltipText: formatTooltipText,
+    favoriteKey: favoriteKey,
+    normalizeFavorite: normalizeFavorite,
+    parseFavoritesJson: parseFavoritesJson,
+    serializeFavorites: serializeFavorites,
+    isFavorited: isFavorited,
+    toggleFavorite: toggleFavorite,
+    removeFavorite: removeFavorite,
+    formatFavoriteSubtitle: formatFavoriteSubtitle,
+    formatFavoritesForCopy: formatFavoritesForCopy
   }
 }

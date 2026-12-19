@@ -184,6 +184,113 @@ function testTooltipSafetySink() {
   assert(tooltip.includes("1983"))
 }
 
+function testFavoritesToggleAndDedupe() {
+  let favs = []
+  const trackA = {
+    title: "Radio free Europe",
+    artist: "R.E.M.",
+    album: "Murmur",
+    year: 1983,
+    isSong: true
+  }
+  const res1 = Model.toggleFavorite(favs, trackA, "fip_rock", NOW_MS)
+  assert.strictEqual(res1.added, true)
+  assert.strictEqual(res1.favorites.length, 1)
+  assert.strictEqual(res1.favorites[0].station, "fip_rock")
+  assert.strictEqual(res1.favorites[0].stationName, "FIP Rock")
+  assert.strictEqual(res1.favorites[0].savedAt, NOW_MS)
+  assert.strictEqual(Model.isFavorited(res1.favorites, "radio free europe", "r.e.m."), true)
+
+  const trackB = {
+    title: "Cinnamon",
+    artist: "Palehound",
+    album: "Dry food",
+    year: 2016,
+    isSong: true
+  }
+  const res2 = Model.toggleFavorite(res1.favorites, trackB, "fip", NOW_MS + 1000)
+  assert.strictEqual(res2.added, true)
+  assert.strictEqual(res2.favorites.length, 2)
+  assert.strictEqual(res2.favorites[0].title, "Cinnamon")
+  assert.strictEqual(res2.favorites[1].title, "Radio free Europe")
+
+  // Toggling an existing track removes it
+  const res3 = Model.toggleFavorite(res2.favorites, { title: "RADIO FREE EUROPE", artist: "R.E.M." }, "fip", NOW_MS + 2000)
+  assert.strictEqual(res3.added, false)
+  assert.strictEqual(res3.favorites.length, 1)
+  assert.strictEqual(res3.favorites[0].title, "Cinnamon")
+  assert.strictEqual(Model.isFavorited(res3.favorites, "Radio free Europe", "R.E.M."), false)
+
+  // Explicit removal
+  const res4 = Model.removeFavorite(res3.favorites, "Cinnamon", "Palehound")
+  assert.strictEqual(res4.length, 0)
+}
+
+function testFavoritesSerializationAndSafety() {
+  const maliciousJson = JSON.stringify([
+    {
+      title: '<img src="https://example.invalid/t">Brown Bag',
+      artist: '<a href="https://evil.invalid">Boogaloo Joe Jones</a>',
+      album: '<b>Right on Brother</b>',
+      year: 1970,
+      isSong: true,
+      station: "../../etc/passwd",
+      savedAt: NOW_MS
+    },
+    {
+      title: "brown bag",
+      artist: "boogaloo joe jones",
+      album: "Duplicate should be skipped",
+      year: 1970,
+      isSong: true,
+      station: "fip",
+      savedAt: NOW_MS
+    },
+    {
+      title: "",
+      artist: "",
+      savedAt: NOW_MS
+    }
+  ])
+
+  const parsed = Model.parseFavoritesJson(maliciousJson, NOW_MS)
+  assert.strictEqual(parsed.length, 1)
+  assert.strictEqual(parsed[0].title, "Brown Bag")
+  assert.strictEqual(parsed[0].artist, "Boogaloo Joe Jones")
+  assert.strictEqual(parsed[0].album, "Right on Brother")
+  assert.strictEqual(parsed[0].station, "fip")
+  assert.strictEqual(parsed[0].stationName, "FIP")
+  assert(!parsed[0].title.includes("<") && !parsed[0].artist.includes("<"))
+
+  // Round-trip serialization
+  const serialized = Model.serializeFavorites(parsed)
+  const reparsed = Model.parseFavoritesJson(serialized, NOW_MS)
+  assert.strictEqual(reparsed.length, 1)
+  assert.strictEqual(reparsed[0].title, "Brown Bag")
+
+  // Malformed and oversized files
+  assert.deepStrictEqual(Model.parseFavoritesJson("{bad json", NOW_MS), [])
+  assert.deepStrictEqual(Model.parseFavoritesJson("{}", NOW_MS), [])
+  assert.deepStrictEqual(Model.parseFavoritesJson("x".repeat(Model.MAX_FAVORITES_FILE_LENGTH + 1), NOW_MS), [])
+
+  // Subtitle and copy formatting
+  assert.strictEqual(
+    Model.formatFavoriteSubtitle("R.E.M.", "Murmur", 1983, "FIP"),
+    "R.E.M. · Murmur (1983)"
+  )
+  assert.strictEqual(
+    Model.formatFavoriteSubtitle("", "", 0, "FIP Jazz"),
+    "FIP Jazz"
+  )
+  assert.strictEqual(
+    Model.formatFavoritesForCopy([
+      { title: "Brown Bag", artist: "Boogaloo Joe Jones", isSong: true },
+      { title: "Cinnamon", artist: "Palehound", isSong: true }
+    ]),
+    "Brown Bag — Boogaloo Joe Jones\nCinnamon — Palehound"
+  )
+}
+
 testResolveStation()
 testClamps()
 testNeutralizeMarkup()
@@ -192,5 +299,7 @@ testParseSongAndRecent()
 testParseShowFallback()
 testOversizedAndMalformedResponses()
 testTooltipSafetySink()
+testFavoritesToggleAndDedupe()
+testFavoritesSerializationAndSafety()
 
 console.log("All phil.fip-radio Model tests passed!")

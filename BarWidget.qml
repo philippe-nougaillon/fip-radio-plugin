@@ -19,6 +19,7 @@ BarWidget {
   }
 
   property bool popupOpen: false
+  property string activeTab: "live"
   property bool loading: false
   property bool fetchFailed: false
   property bool isSong: true
@@ -28,14 +29,25 @@ BarWidget {
   property int currentYear: 0
   property string currentCoverUrl: ""
   property var recentTracks: []
+  property var favorites: []
   property double lastUpdatedMs: 0
   property int retryCount: 0
   property bool _fetchSettled: false
-  property string copiedText: ""
+  property bool _favoritesDirReady: false
+  property string _pendingFavoritesJson: ""
+  property string _lastWrittenFavoritesJson: ""
+  property string feedbackText: ""
 
   // Local optimistic state for autoRefresh so toggling responds immediately
   // and persists to shell.json when hosted in the bar.
   property var autoRefreshOverride: null
+
+  readonly property string favoritesDir: {
+    var xdg = Quickshell.env("XDG_DATA_HOME")
+    var base = xdg && xdg !== "" ? xdg : (Quickshell.env("HOME") + "/.local/share")
+    return base + "/fip-radio"
+  }
+  readonly property string favoritesPath: favoritesDir + "/favorites.json"
 
   readonly property var stationInfo: Model.resolveStation(setting("station", "fip"))
   readonly property bool autoRefresh: autoRefreshOverride !== null
@@ -53,6 +65,7 @@ BarWidget {
   readonly property string safeTitle: Model.neutralizeMarkup(currentTitle, Model.MAX_TITLE_LENGTH)
   readonly property string safeArtist: Model.neutralizeMarkup(currentArtist, Model.MAX_ARTIST_LENGTH)
   readonly property string safeAlbumLine: Model.formatAlbumLine(currentAlbum, currentYear)
+  readonly property bool currentIsFavorited: Model.isFavorited(root.favorites, root.safeTitle, root.safeArtist)
 
   readonly property string barDisplayText: {
     var trackLabel = Model.formatBarLabel(safeTitle, safeArtist, root.isSong, root.maxChars)
@@ -99,10 +112,12 @@ BarWidget {
 
   ShellIpc {
     target: root.moduleName === "phil.fip-radio" ? "phil.fip-radio" : ""
-    function open(): void { root.popupOpen = true }
+    function open(): void { root.activeTab = "live"; root.popupOpen = true }
     function close(): void { root.close() }
     function toggle(): void { root.popupOpen = !root.popupOpen }
     function refresh(): string { root.broadcast("refresh"); return "ok" }
+    function favorite(): string { return root.toggleCurrentFavorite() }
+    function favorites(): void { root.activeTab = "favorites"; root.popupOpen = true }
   }
 
   function formatTrackTime(timestampSec) {
@@ -110,6 +125,65 @@ BarWidget {
     if (!isFinite(sec) || sec <= 0) return ""
     var locale = Qt.locale(Commons.I18n.formatLocale)
     return Model.neutralizeMarkup(locale.toString(new Date(sec * 1000), locale.timeFormat(Locale.ShortFormat)), 16)
+  }
+
+  function formatSavedDate(timestampMs) {
+    var ms = Number(timestampMs || 0)
+    if (!isFinite(ms) || ms <= 0) return ""
+    var locale = Qt.locale(Commons.I18n.formatLocale)
+    return Model.neutralizeMarkup(locale.toString(new Date(ms), locale.dateFormat(Locale.ShortFormat)), 24)
+  }
+
+  function showFeedback(message) {
+    feedbackText = Model.neutralizeMarkup(message, 60)
+    feedbackTimer.restart()
+  }
+
+  function saveFavorites() {
+    var serialized = Model.serializeFavorites(root.favorites)
+    root._lastWrittenFavoritesJson = serialized
+    if (root._favoritesDirReady) {
+      favoritesFile.setText(serialized)
+      return
+    }
+    root._pendingFavoritesJson = serialized
+    if (!mkdirProc.running) {
+      mkdirProc.command = ["mkdir", "-p", "--", root.favoritesDir]
+      mkdirProc.running = true
+    }
+  }
+
+  function toggleFavoriteTrack(track) {
+    var result = Model.toggleFavorite(root.favorites, track, root.stationInfo.key, Date.now())
+    root.favorites = result.favorites
+    root.saveFavorites()
+    root.showFeedback(result.added ? strings.t("popup.addedToFavorites") : strings.t("popup.removedFromFavorites"))
+    return result.added
+  }
+
+  function toggleCurrentFavorite() {
+    if (root.safeTitle === "") return "empty"
+    var added = root.toggleFavoriteTrack({
+      title: root.safeTitle,
+      artist: root.safeArtist,
+      album: root.currentAlbum,
+      year: root.currentYear,
+      isSong: root.isSong
+    })
+    return added ? "added" : "removed"
+  }
+
+  function removeFavoriteTrack(title, artist) {
+    root.favorites = Model.removeFavorite(root.favorites, title, artist)
+    root.saveFavorites()
+    root.showFeedback(strings.t("popup.removedFromFavorites"))
+  }
+
+  function copyAllFavorites() {
+    var payload = Model.formatFavoritesForCopy(root.favorites)
+    if (payload === "") return
+    Util.execArgv(["wl-copy", "--", payload])
+    root.showFeedback(strings.t("popup.copiedAll"))
   }
 
   function toggleAutoRefresh() {
@@ -164,8 +238,7 @@ BarWidget {
     var payload = Model.formatCopyText(title, artist, isSongItem)
     if (payload === "") return
     Util.execArgv(["wl-copy", "--", payload])
-    copiedText = strings.t("popup.copied")
-    copiedTimer.restart()
+    root.showFeedback(strings.t("popup.copied"))
   }
 
   function openStationPage() {
@@ -228,6 +301,38 @@ BarWidget {
     }
   }
 
+  FileView {
+    id: favoritesFile
+    path: root.favoritesPath
+    watchChanges: true
+    atomicWrites: true
+    printErrors: false
+    onLoaded: {
+      var raw = String(text() || "")
+      root._favoritesDirReady = true
+      if (root._lastWrittenFavoritesJson !== "" && raw === root._lastWrittenFavoritesJson) return
+      root.favorites = Model.parseFavoritesJson(raw, Date.now())
+    }
+    onLoadFailed: {
+      // Keep any in-memory favorites if the file has not been created yet.
+    }
+    onFileChanged: reload()
+  }
+
+  Process {
+    id: mkdirProc
+    onExited: function(exitCode) {
+      if (exitCode === 0) {
+        root._favoritesDirReady = true
+        if (root._pendingFavoritesJson !== "") {
+          var payload = root._pendingFavoritesJson
+          root._pendingFavoritesJson = ""
+          favoritesFile.setText(payload)
+        }
+      }
+    }
+  }
+
   Timer {
     id: retryTimer
     interval: 2500
@@ -236,10 +341,10 @@ BarWidget {
   }
 
   Timer {
-    id: copiedTimer
+    id: feedbackTimer
     interval: 1800
     repeat: false
-    onTriggered: root.copiedText = ""
+    onTriggered: root.feedbackText = ""
   }
 
   Timer {
@@ -290,265 +395,537 @@ BarWidget {
       width: parent.width
       spacing: Style.space(10)
 
-      Row {
-        spacing: Style.space(10)
+      RowLayout {
         width: parent.width
+        spacing: Style.space(6)
 
-        BorderSurface {
-          width: Style.space(64)
-          height: Style.space(64)
-          radius: Style.spacing.labelGap
-          color: Style.normalFillFor(root.foreground, Commons.Color.accent)
-          borderSpec: Border.controlSpec("normal", root.foreground, Commons.Color.accent)
+        Button {
+          Layout.fillWidth: true
+          Layout.preferredWidth: 1
+          iconText: "󰐹"
+          text: Model.neutralizeMarkup(strings.t("popup.tabLive"), 40)
+          selected: root.activeTab === "live"
+          bordered: true
+          foreground: root.foreground
+          accent: Commons.Color.accent
+          fontFamily: root.fontFamily
+          fontSize: Style.font.bodySmall
+          onClicked: root.activeTab = "live"
+        }
 
-          SizedImage {
-            id: coverArt
-            anchors.fill: parent
-            anchors.margins: Style.space(2)
-            crop: true
-            cache: false
-            url: popup.visible && root.currentCoverUrl !== "" ? root.currentCoverUrl : ""
-            visible: String(url) !== ""
+        Button {
+          Layout.fillWidth: true
+          Layout.preferredWidth: 1
+          iconText: "󰋑"
+          text: Model.neutralizeMarkup(
+            root.favorites.length > 0
+              ? strings.t("popup.tabFavoritesCount").arg(Commons.I18n.formatNumber(root.favorites.length))
+              : strings.t("popup.tabFavorites"),
+            40
+          )
+          selected: root.activeTab === "favorites"
+          bordered: true
+          foreground: root.foreground
+          accent: Commons.Color.accent
+          fontFamily: root.fontFamily
+          fontSize: Style.font.bodySmall
+          onClicked: root.activeTab = "favorites"
+        }
+      }
+
+      Column {
+        id: liveView
+        visible: root.activeTab === "live"
+        width: parent.width
+        spacing: Style.space(10)
+
+        Row {
+          spacing: Style.space(10)
+          width: parent.width
+
+          BorderSurface {
+            width: Style.space(64)
+            height: Style.space(64)
+            radius: Style.spacing.labelGap
+            color: Style.normalFillFor(root.foreground, Commons.Color.accent)
+            borderSpec: Border.controlSpec("normal", root.foreground, Commons.Color.accent)
+
+            SizedImage {
+              id: coverArt
+              anchors.fill: parent
+              anchors.margins: Style.space(2)
+              crop: true
+              cache: false
+              url: popup.visible && root.activeTab === "live" && root.currentCoverUrl !== "" ? root.currentCoverUrl : ""
+              visible: String(url) !== ""
+            }
+
+            PlainText {
+              anchors.centerIn: parent
+              visible: coverArt.status !== Image.Ready
+              text: "󰐹"
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.displayLarge
+            }
+          }
+
+          Column {
+            spacing: Style.space(3)
+            width: parent.width - Style.space(74)
+
+            PlainText {
+              text: root.stationInfo.name + " · " + root.statusBadgeText
+              color: root.fetchFailed && root.safeTitle === "" ? root.urgent : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              elide: Text.ElideRight
+              width: parent.width
+            }
+
+            PlainText {
+              text: root.safeTitle !== ""
+                ? root.safeTitle
+                : (root.loading
+                    ? strings.t("popup.loading")
+                    : (root.fetchFailed ? strings.t("popup.error") : strings.t("popup.empty")))
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.subtitle
+              font.bold: true
+              wrapMode: Text.WordWrap
+              maximumLineCount: 2
+              elide: Text.ElideRight
+              width: parent.width
+            }
+
+            PlainText {
+              text: root.safeArtist
+              color: root.subtle
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              elide: Text.ElideRight
+              width: parent.width
+              visible: text !== ""
+            }
+
+            PlainText {
+              text: root.safeAlbumLine
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              elide: Text.ElideRight
+              width: parent.width
+              visible: text !== ""
+            }
+          }
+        }
+
+        RowLayout {
+          width: parent.width
+          spacing: Style.space(6)
+
+          PanelActionButton {
+            iconText: root.currentIsFavorited ? "󰋑" : "󰋕"
+            foreground: root.currentIsFavorited ? Commons.Color.accent : root.foreground
+            hoverColor: Commons.Color.accent
+            fontFamily: root.fontFamily
+            enabled: root.safeTitle !== ""
+            tooltipText: Model.neutralizeMarkup(
+              root.currentIsFavorited ? strings.t("popup.removeFavoriteTooltip") : strings.t("popup.addFavoriteTooltip"),
+              80
+            )
+            onClicked: root.toggleCurrentFavorite()
+          }
+
+          PanelActionButton {
+            iconText: root.loading ? "󰦖" : "󰑐"
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            enabled: !root.loading
+            tooltipText: Model.neutralizeMarkup(strings.t("popup.refreshTooltip"), 80)
+            onClicked: root.refresh()
+          }
+
+          PanelActionButton {
+            iconText: "󰆏"
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            enabled: root.safeTitle !== ""
+            tooltipText: Model.neutralizeMarkup(strings.t("popup.copyTooltip"), 80)
+            onClicked: root.copyTrack(root.safeTitle, root.safeArtist, root.isSong)
+          }
+
+          PanelActionButton {
+            iconText: "󰏌"
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            tooltipText: Model.neutralizeMarkup(strings.t("popup.openPageTooltip"), 80)
+            onClicked: root.openStationPage()
+          }
+
+          Item {
+            Layout.fillWidth: true
           }
 
           PlainText {
-            anchors.centerIn: parent
-            visible: coverArt.status !== Image.Ready
-            text: "󰐹"
+            visible: root.feedbackText !== "" || root.updatedTimeText !== ""
+            text: root.feedbackText !== "" ? root.feedbackText : root.updatedTimeText
+            color: root.feedbackText !== "" ? root.foreground : root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            Layout.alignment: Qt.AlignVCenter
+          }
+        }
+
+        PanelSeparator {
+          visible: root.recentTracks.length > 0
+          foreground: root.foreground
+        }
+
+        Column {
+          id: recentSection
+          visible: root.recentTracks.length > 0
+          width: parent.width
+          spacing: Style.space(6)
+
+          PanelSectionHeader {
+            width: parent.width
+            text: Model.neutralizeMarkup(strings.t("popup.recentlyPlayed"), 60)
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Repeater {
+            model: root.recentTracks
+
+            BorderSurface {
+              id: trackRow
+              required property var modelData
+              readonly property string rowTitle: modelData ? Model.neutralizeMarkup(modelData.title, Model.MAX_TITLE_LENGTH) : ""
+              readonly property string rowArtist: modelData ? Model.neutralizeMarkup(modelData.artist, Model.MAX_ARTIST_LENGTH) : ""
+              readonly property string rowAlbum: modelData ? Model.neutralizeMarkup(modelData.album, Model.MAX_ALBUM_LENGTH) : ""
+              readonly property int rowYear: modelData ? Model.validateYear(modelData.year) : 0
+              readonly property bool rowIsSong: !!(modelData && modelData.isSong)
+              readonly property string rowTime: modelData ? root.formatTrackTime(modelData.startSec) : ""
+              readonly property bool rowFavorited: Model.isFavorited(root.favorites, rowTitle, rowArtist)
+              property bool favHovered: false
+
+              width: recentSection.width
+              height: trackInner.implicitHeight + Style.space(8)
+              radius: Style.spacing.labelGap
+              color: (rowMouse.containsMouse || favHovered) ? Style.selectedFillFor(root.foreground, Commons.Color.accent) : "transparent"
+              borderSpec: (rowMouse.containsMouse || favHovered)
+                ? Border.controlSpec("normal", root.foreground, Commons.Color.accent)
+                : Border.none()
+
+              MouseArea {
+                id: rowMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.copyTrack(trackRow.rowTitle, trackRow.rowArtist, trackRow.rowIsSong)
+              }
+
+              RowLayout {
+                id: trackInner
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: Style.space(8)
+                anchors.rightMargin: Style.space(6)
+                spacing: Style.space(6)
+
+                ColumnLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(1)
+
+                  PlainText {
+                    Layout.fillWidth: true
+                    text: trackRow.rowTitle
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    elide: Text.ElideRight
+                  }
+
+                  PlainText {
+                    Layout.fillWidth: true
+                    visible: text !== ""
+                    text: trackRow.rowArtist
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideRight
+                  }
+                }
+
+                PlainText {
+                  visible: trackRow.rowTime !== ""
+                  text: trackRow.rowTime
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  Layout.alignment: Qt.AlignVCenter
+                }
+
+                PanelActionButton {
+                  iconText: trackRow.rowFavorited ? "󰋑" : "󰋕"
+                  foreground: trackRow.rowFavorited ? Commons.Color.accent : root.dim
+                  hoverColor: Commons.Color.accent
+                  fontFamily: root.fontFamily
+                  tooltipText: Model.neutralizeMarkup(
+                    trackRow.rowFavorited ? strings.t("popup.removeFavoriteTooltip") : strings.t("popup.addFavoriteTooltip"),
+                    80
+                  )
+                  Layout.alignment: Qt.AlignVCenter
+                  onHovered: function(h) { trackRow.favHovered = h }
+                  onClicked: root.toggleFavoriteTrack({
+                    title: trackRow.rowTitle,
+                    artist: trackRow.rowArtist,
+                    album: trackRow.rowAlbum,
+                    year: trackRow.rowYear,
+                    isSong: trackRow.rowIsSong
+                  })
+                }
+              }
+
+              PanelToolTip {
+                visible: rowMouse.containsMouse && !trackRow.favHovered
+                text: Model.neutralizeMarkup(strings.t("popup.clickToCopy"), 80)
+                fontFamily: root.fontFamily
+              }
+            }
+          }
+        }
+
+        PanelSeparator {
+          foreground: root.foreground
+        }
+
+        RowLayout {
+          width: parent.width
+          spacing: Style.space(8)
+
+          ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(1)
+
+            PlainText {
+              Layout.fillWidth: true
+              text: strings.t("popup.autoRefresh")
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              elide: Text.ElideRight
+            }
+
+            PlainText {
+              Layout.fillWidth: true
+              text: root.autoRefreshDetailText
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              elide: Text.ElideRight
+            }
+          }
+
+          ToggleSwitch {
+            checked: root.autoRefresh
+            busy: false
+            foreground: root.foreground
+            onToggled: root.toggleAutoRefresh()
+          }
+        }
+      }
+
+      Column {
+        id: favoritesView
+        visible: root.activeTab === "favorites"
+        width: parent.width
+        spacing: Style.space(8)
+
+        RowLayout {
+          width: parent.width
+          spacing: Style.space(6)
+
+          PanelSectionHeader {
+            Layout.fillWidth: true
+            text: Model.neutralizeMarkup(
+              strings.tn("popup.favoritesCount", root.favorites.length).arg(Commons.I18n.formatNumber(root.favorites.length)),
+              60
+            )
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          PlainText {
+            visible: root.feedbackText !== ""
+            text: root.feedbackText
             color: root.foreground
             font.family: root.fontFamily
-            font.pixelSize: Style.font.displayLarge
+            font.pixelSize: Style.font.caption
+            Layout.alignment: Qt.AlignVCenter
+          }
+
+          PanelActionButton {
+            iconText: "󰆏"
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            enabled: root.favorites.length > 0
+            tooltipText: Model.neutralizeMarkup(strings.t("popup.copyAllFavoritesTooltip"), 80)
+            onClicked: root.copyAllFavorites()
           }
         }
 
         Column {
-          spacing: Style.space(3)
-          width: parent.width - Style.space(74)
-
-          PlainText {
-            text: root.stationInfo.name + " · " + root.statusBadgeText
-            color: root.fetchFailed && root.safeTitle === "" ? root.urgent : root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            elide: Text.ElideRight
-            width: parent.width
-          }
-
-          PlainText {
-            text: root.safeTitle !== ""
-              ? root.safeTitle
-              : (root.loading
-                  ? strings.t("popup.loading")
-                  : (root.fetchFailed ? strings.t("popup.error") : strings.t("popup.empty")))
-            color: root.foreground
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.subtitle
-            font.bold: true
-            wrapMode: Text.WordWrap
-            maximumLineCount: 2
-            elide: Text.ElideRight
-            width: parent.width
-          }
-
-          PlainText {
-            text: root.safeArtist
-            color: root.subtle
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-            elide: Text.ElideRight
-            width: parent.width
-            visible: text !== ""
-          }
-
-          PlainText {
-            text: root.safeAlbumLine
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            elide: Text.ElideRight
-            width: parent.width
-            visible: text !== ""
-          }
-        }
-      }
-
-      RowLayout {
-        width: parent.width
-        spacing: Style.space(6)
-
-        PanelActionButton {
-          iconText: root.loading ? "󰦖" : "󰑐"
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-          enabled: !root.loading
-          tooltipText: Model.neutralizeMarkup(strings.t("popup.refreshTooltip"), 80)
-          onClicked: root.refresh()
-        }
-
-        PanelActionButton {
-          iconText: "󰆏"
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-          enabled: root.safeTitle !== ""
-          tooltipText: Model.neutralizeMarkup(strings.t("popup.copyTooltip"), 80)
-          onClicked: root.copyTrack(root.safeTitle, root.safeArtist, root.isSong)
-        }
-
-        PanelActionButton {
-          iconText: "󰏌"
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-          tooltipText: Model.neutralizeMarkup(strings.t("popup.openPageTooltip"), 80)
-          onClicked: root.openStationPage()
-        }
-
-        Item {
-          Layout.fillWidth: true
-        }
-
-        PlainText {
-          visible: root.copiedText !== "" || root.updatedTimeText !== ""
-          text: root.copiedText !== "" ? root.copiedText : root.updatedTimeText
-          color: root.copiedText !== "" ? root.foreground : root.dim
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          Layout.alignment: Qt.AlignVCenter
-        }
-      }
-
-      PanelSeparator {
-        visible: root.recentTracks.length > 0
-        foreground: root.foreground
-      }
-
-      Column {
-        id: recentSection
-        visible: root.recentTracks.length > 0
-        width: parent.width
-        spacing: Style.space(6)
-
-        PanelSectionHeader {
+          visible: root.favorites.length === 0
           width: parent.width
-          text: Model.neutralizeMarkup(strings.t("popup.recentlyPlayed"), 60)
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-        }
-
-        Repeater {
-          model: root.recentTracks
-
-          BorderSurface {
-            id: trackRow
-            required property var modelData
-            readonly property string rowTitle: modelData ? Model.neutralizeMarkup(modelData.title, Model.MAX_TITLE_LENGTH) : ""
-            readonly property string rowArtist: modelData ? Model.neutralizeMarkup(modelData.artist, Model.MAX_ARTIST_LENGTH) : ""
-            readonly property bool rowIsSong: !!(modelData && modelData.isSong)
-            readonly property string rowTime: modelData ? root.formatTrackTime(modelData.startSec) : ""
-
-            width: recentSection.width
-            height: trackInner.implicitHeight + Style.space(8)
-            radius: Style.spacing.labelGap
-            color: rowMouse.containsMouse ? Style.selectedFillFor(root.foreground, Commons.Color.accent) : "transparent"
-            borderSpec: rowMouse.containsMouse
-              ? Border.controlSpec("normal", root.foreground, Commons.Color.accent)
-              : Border.none()
-
-            RowLayout {
-              id: trackInner
-              anchors.left: parent.left
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              anchors.leftMargin: Style.space(8)
-              anchors.rightMargin: Style.space(8)
-              spacing: Style.space(8)
-
-              ColumnLayout {
-                Layout.fillWidth: true
-                spacing: Style.space(1)
-
-                PlainText {
-                  Layout.fillWidth: true
-                  text: trackRow.rowTitle
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  elide: Text.ElideRight
-                }
-
-                PlainText {
-                  Layout.fillWidth: true
-                  visible: text !== ""
-                  text: trackRow.rowArtist
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  elide: Text.ElideRight
-                }
-              }
-
-              PlainText {
-                visible: trackRow.rowTime !== ""
-                text: trackRow.rowTime
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                Layout.alignment: Qt.AlignVCenter
-              }
-            }
-
-            MouseArea {
-              id: rowMouse
-              anchors.fill: parent
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.copyTrack(trackRow.rowTitle, trackRow.rowArtist, trackRow.rowIsSong)
-            }
-
-            PanelToolTip {
-              visible: rowMouse.containsMouse
-              text: Model.neutralizeMarkup(strings.t("popup.clickToCopy"), 80)
-              fontFamily: root.fontFamily
-            }
-          }
-        }
-      }
-
-      PanelSeparator {
-        foreground: root.foreground
-      }
-
-      RowLayout {
-        width: parent.width
-        spacing: Style.space(8)
-
-        ColumnLayout {
-          Layout.fillWidth: true
-          spacing: Style.space(1)
+          spacing: Style.space(4)
+          topPadding: Style.space(12)
+          bottomPadding: Style.space(12)
 
           PlainText {
-            Layout.fillWidth: true
-            text: strings.t("popup.autoRefresh")
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: "󰋕"
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.displayLarge
+          }
+
+          PlainText {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: strings.t("popup.noFavorites")
             color: root.foreground
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
-            elide: Text.ElideRight
           }
 
           PlainText {
-            Layout.fillWidth: true
-            text: root.autoRefreshDetailText
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            text: strings.t("popup.noFavoritesHint")
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
-            elide: Text.ElideRight
           }
         }
 
-        ToggleSwitch {
-          checked: root.autoRefresh
-          busy: false
-          foreground: root.foreground
-          onToggled: root.toggleAutoRefresh()
+        Flickable {
+          id: favFlickable
+          visible: root.favorites.length > 0
+          width: parent.width
+          height: Math.min(favListColumn.implicitHeight, Style.space(260))
+          contentWidth: width
+          contentHeight: favListColumn.implicitHeight
+          clip: true
+          interactive: false
+          boundsBehavior: Flickable.StopAtBounds
+
+          WheelScroll {
+            flickable: favFlickable
+          }
+
+          Column {
+            id: favListColumn
+            width: favFlickable.width
+            spacing: Style.space(4)
+
+            Repeater {
+              model: root.favorites
+
+              BorderSurface {
+                id: favRow
+                required property var modelData
+                readonly property string rowTitle: modelData ? Model.neutralizeMarkup(modelData.title, Model.MAX_TITLE_LENGTH) : ""
+                readonly property string rowArtist: modelData ? Model.neutralizeMarkup(modelData.artist, Model.MAX_ARTIST_LENGTH) : ""
+                readonly property bool rowIsSong: !modelData || modelData.isSong !== false
+                readonly property string rowSubtitle: modelData
+                  ? Model.formatFavoriteSubtitle(modelData.artist, modelData.album, modelData.year, modelData.stationName)
+                  : ""
+                readonly property string rowDate: modelData ? root.formatSavedDate(modelData.savedAt) : ""
+                property bool removeHovered: false
+
+                width: favListColumn.width
+                height: favInner.implicitHeight + Style.space(8)
+                radius: Style.spacing.labelGap
+                color: (favRowMouse.containsMouse || removeHovered) ? Style.selectedFillFor(root.foreground, Commons.Color.accent) : "transparent"
+                borderSpec: (favRowMouse.containsMouse || removeHovered)
+                  ? Border.controlSpec("normal", root.foreground, Commons.Color.accent)
+                  : Border.none()
+
+                MouseArea {
+                  id: favRowMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.copyTrack(favRow.rowTitle, favRow.rowArtist, favRow.rowIsSong)
+                }
+
+                RowLayout {
+                  id: favInner
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  anchors.leftMargin: Style.space(8)
+                  anchors.rightMargin: Style.space(6)
+                  spacing: Style.space(6)
+
+                  ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: Style.space(1)
+
+                    PlainText {
+                      Layout.fillWidth: true
+                      text: favRow.rowTitle
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.bodySmall
+                      elide: Text.ElideRight
+                    }
+
+                    PlainText {
+                      Layout.fillWidth: true
+                      visible: text !== ""
+                      text: favRow.rowSubtitle
+                      color: root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      elide: Text.ElideRight
+                    }
+                  }
+
+                  PlainText {
+                    visible: favRow.rowDate !== ""
+                    text: favRow.rowDate
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+
+                  PanelActionButton {
+                    iconText: "󰅖"
+                    foreground: root.dim
+                    hoverColor: root.urgent
+                    fontFamily: root.fontFamily
+                    tooltipText: Model.neutralizeMarkup(strings.t("popup.removeFavoriteTooltip"), 80)
+                    Layout.alignment: Qt.AlignVCenter
+                    onHovered: function(h) { favRow.removeHovered = h }
+                    onClicked: root.removeFavoriteTrack(favRow.rowTitle, favRow.rowArtist)
+                  }
+                }
+
+                PanelToolTip {
+                  visible: favRowMouse.containsMouse && !favRow.removeHovered
+                  text: Model.neutralizeMarkup(strings.t("popup.clickToCopy"), 80)
+                  fontFamily: root.fontFamily
+                }
+              }
+            }
+          }
         }
       }
     }

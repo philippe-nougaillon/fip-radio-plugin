@@ -22,5 +22,20 @@
   "popup.copyTooltip": "Copier le titre dans le presse-papiers",
   "popup.copied": "Copié",
   "popup.openPageTooltip": "Ouvrir FIP titres diffusés",
-  "popup.clickToCopy": "Cliquer sur un titre pour le copier"
+  "popup.clickToCopy": "Cliquer sur un titre pour le copier",
+  "popup.tabLive": "À l'antenne",
+  "popup.tabFavorites": "Favoris",
+  "popup.tabFavoritesCount": "Favoris (%1)",
+  "popup.addFavoriteTooltip": "Ajouter aux favoris",
+  "popup.removeFavoriteTooltip": "Retirer des favoris",
+  "popup.addedToFavorites": "Ajouté aux favoris",
+  "popup.removedFromFavorites": "Retiré des favoris",
+  "popup.favoritesCount": {
+    "one": "%1 titre enregistré",
+    "other": "%1 titres enregistrés"
+  },
+  "popup.copyAllFavoritesTooltip": "Copier tous les favoris dans le presse-papiers",
+  "popup.copiedAll": "Tout copié",
+  "popup.noFavorites": "Aucun titre favori pour le moment.",
+  "popup.noFavoritesHint": "Cliquez sur le cœur du titre en cours ou d'un titre précédent pour l'enregistrer ici."
 }
