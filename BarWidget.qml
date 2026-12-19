@@ -30,6 +30,7 @@ BarWidget {
   property var recentTracks: []
   property double lastUpdatedMs: 0
   property int retryCount: 0
+  property bool _fetchSettled: false
   property string copiedText: ""
 
   // Local optimistic state for autoRefresh so toggling responds immediately
@@ -43,7 +44,7 @@ BarWidget {
   readonly property int refreshSeconds: Model.clampRefreshSeconds(setting("refreshSeconds", Model.DEFAULT_REFRESH_SECONDS))
   readonly property int maxChars: Model.clampBarChars(setting("maxChars", Model.DEFAULT_BAR_CHARS))
 
-  readonly property color foreground: bar ? bar.foreground : Commons.Color.popups.text
+  readonly property color foreground: Commons.Color.popups.text
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Util.alpha(foreground, 0.65)
   readonly property color subtle: Util.alpha(foreground, 0.82)
@@ -81,7 +82,7 @@ BarWidget {
   readonly property string updatedTimeText: {
     if (root.lastUpdatedMs <= 0) return ""
     var locale = Qt.locale(Commons.I18n.formatLocale)
-    var formatted = locale.toString(new Date(root.lastUpdatedMs), Locale.ShortFormat)
+    var formatted = locale.toString(new Date(root.lastUpdatedMs), locale.timeFormat(Locale.ShortFormat))
     return Model.neutralizeMarkup(strings.t("popup.updatedAt").arg(formatted), 60)
   }
 
@@ -100,7 +101,7 @@ BarWidget {
     var sec = Number(timestampSec || 0)
     if (!isFinite(sec) || sec <= 0) return ""
     var locale = Qt.locale(Commons.I18n.formatLocale)
-    return Model.neutralizeMarkup(locale.toString(new Date(sec * 1000), "HH:mm"), 16)
+    return Model.neutralizeMarkup(locale.toString(new Date(sec * 1000), locale.timeFormat(Locale.ShortFormat)), 16)
   }
 
   function toggleAutoRefresh() {
@@ -127,6 +128,7 @@ BarWidget {
 
   function startFetch() {
     if (fetchProc.running) return
+    _fetchSettled = false
     loading = true
     fetchProc.command = [
       "curl",
@@ -185,6 +187,8 @@ BarWidget {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        if (root._fetchSettled) return
+        root._fetchSettled = true
         var raw = String(text || "").trim()
         if (!raw) {
           root.scheduleRetry()
@@ -209,7 +213,8 @@ BarWidget {
       }
     }
     onExited: function(exitCode) {
-      if (exitCode !== 0 && root.loading) {
+      if (exitCode !== 0 && !root._fetchSettled) {
+        root._fetchSettled = true
         root.scheduleRetry()
       }
     }
@@ -232,7 +237,7 @@ BarWidget {
   Timer {
     id: refreshTimer
     interval: root.refreshSeconds * 1000
-    running: root.autoRefresh
+    running: root.autoRefresh && (!root.bar || !root.bar.sessionLocked)
     repeat: true
     triggeredOnStart: true
     onTriggered: root.refresh()
@@ -489,6 +494,12 @@ BarWidget {
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
               onClicked: root.copyTrack(trackRow.rowTitle, trackRow.rowArtist, trackRow.rowIsSong)
+            }
+
+            PanelToolTip {
+              visible: rowMouse.containsMouse
+              text: Model.neutralizeMarkup(strings.t("popup.clickToCopy"), 80)
+              fontFamily: root.fontFamily
             }
           }
         }
