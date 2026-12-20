@@ -48,9 +48,32 @@ function testCoverUuidValidation() {
     "https://www.radiofrance.fr/pikapi/images/f876f093-72e1-4eb3-99ca-80ec79b6b787/240x240"
   )
   assert.strictEqual(
+    Model.buildCoverUrl("F876F093-72E1-4EB3-99CA-80EC79B6B787", "", "120x120"),
+    "https://www.radiofrance.fr/pikapi/images/f876f093-72e1-4eb3-99ca-80ec79b6b787/120x120"
+  )
+  // Unsupported sizes fall back to 240x240
+  assert.strictEqual(
+    Model.buildCoverUrl("f876f093-72e1-4eb3-99ca-80ec79b6b787", "", "../evil"),
+    "https://www.radiofrance.fr/pikapi/images/f876f093-72e1-4eb3-99ca-80ec79b6b787/240x240"
+  )
+  assert.strictEqual(
     Model.buildCoverUrl(null, "3bff5a9b-9ce1-49fd-a302-4df81ac318b5"),
     "https://www.radiofrance.fr/pikapi/images/3bff5a9b-9ce1-49fd-a302-4df81ac318b5/240x240"
   )
+  assert.strictEqual(
+    Model.extractCoverUuid("", "", "https://www.radiofrance.fr/pikapi/images/3bff5a9b-9ce1-49fd-a302-4df81ac318b5/240x240"),
+    "3bff5a9b-9ce1-49fd-a302-4df81ac318b5"
+  )
+  assert.strictEqual(
+    Model.extractCoverUuid("", "", "https://evil.invalid/pikapi/images/3bff5a9b-9ce1-49fd-a302-4df81ac318b5/240x240"),
+    ""
+  )
+  assert.strictEqual(
+    Model.buildCoverThumbnailPath("/home/user/.local/share/fip-radio/covers/", "F876F093-72E1-4EB3-99CA-80EC79B6B787"),
+    "/home/user/.local/share/fip-radio/covers/f876f093-72e1-4eb3-99ca-80ec79b6b787.webp"
+  )
+  assert.strictEqual(Model.buildCoverThumbnailPath("/tmp/covers", "../../etc/passwd"), "")
+  assert.strictEqual(Model.buildCoverThumbnailPath("", "f876f093-72e1-4eb3-99ca-80ec79b6b787"), "")
   // Reject arbitrary URLs and traversal attempts
   assert.strictEqual(Model.buildCoverUrl("https://evil.invalid/x.png", "https://evil.invalid/y.png"), "")
   assert.strictEqual(Model.buildCoverUrl("../secret", ""), "")
@@ -114,6 +137,7 @@ function testParseSongAndRecent() {
   assert.strictEqual(parsed.current.artist, "R.E.M.")
   assert.strictEqual(parsed.current.album, "Murmur")
   assert.strictEqual(parsed.current.year, 1983)
+  assert.strictEqual(parsed.current.coverUuid, "f876f093-72e1-4eb3-99ca-80ec79b6b787")
   assert.strictEqual(
     parsed.current.coverUrl,
     "https://www.radiofrance.fr/pikapi/images/f876f093-72e1-4eb3-99ca-80ec79b6b787/240x240"
@@ -121,7 +145,9 @@ function testParseSongAndRecent() {
   assert.strictEqual(parsed.recent.length, 2)
   assert.strictEqual(parsed.recent[0].title, "Brown Bag")
   assert.strictEqual(parsed.recent[0].artist, "Boogaloo Joe Jones")
+  assert.strictEqual(parsed.recent[0].coverUuid, "cfe2ea7e-92eb-4140-b1f5-260411f5e75d")
   assert.strictEqual(parsed.recent[1].title, "Cinnamon")
+  assert.strictEqual(parsed.recent[1].coverUuid, "5b5e6949-55c7-4921-8ed0-d96d1773cb3d")
 }
 
 function testParseShowFallback() {
@@ -186,47 +212,73 @@ function testTooltipSafetySink() {
 
 function testFavoritesToggleAndDedupe() {
   let favs = []
+  const uuidA = "f876f093-72e1-4eb3-99ca-80ec79b6b787"
+  const uuidB = "5b5e6949-55c7-4921-8ed0-d96d1773cb3d"
   const trackA = {
     title: "Radio free Europe",
     artist: "R.E.M.",
     album: "Murmur",
     year: 1983,
-    isSong: true
+    isSong: true,
+    coverUuid: uuidA
   }
   const res1 = Model.toggleFavorite(favs, trackA, "fip_rock", NOW_MS)
   assert.strictEqual(res1.added, true)
+  assert.strictEqual(res1.coverUuid, uuidA)
   assert.strictEqual(res1.favorites.length, 1)
   assert.strictEqual(res1.favorites[0].station, "fip_rock")
   assert.strictEqual(res1.favorites[0].stationName, "FIP Rock")
+  assert.strictEqual(res1.favorites[0].coverUuid, uuidA)
   assert.strictEqual(res1.favorites[0].savedAt, NOW_MS)
   assert.strictEqual(Model.isFavorited(res1.favorites, "radio free europe", "r.e.m."), true)
+  assert.strictEqual(Model.isCoverUuidReferenced(res1.favorites, uuidA), true)
 
   const trackB = {
     title: "Cinnamon",
     artist: "Palehound",
     album: "Dry food",
     year: 2016,
-    isSong: true
+    isSong: true,
+    coverUrl: "https://www.radiofrance.fr/pikapi/images/" + uuidB + "/240x240"
   }
   const res2 = Model.toggleFavorite(res1.favorites, trackB, "fip", NOW_MS + 1000)
   assert.strictEqual(res2.added, true)
+  assert.strictEqual(res2.coverUuid, uuidB)
   assert.strictEqual(res2.favorites.length, 2)
   assert.strictEqual(res2.favorites[0].title, "Cinnamon")
+  assert.strictEqual(res2.favorites[0].coverUuid, uuidB)
   assert.strictEqual(res2.favorites[1].title, "Radio free Europe")
 
-  // Toggling an existing track removes it
+  // Second track sharing uuidB keeps cover referenced when one is removed
+  const res2b = Model.toggleFavorite(res2.favorites, {
+    title: "Another Song",
+    artist: "Palehound",
+    album: "Dry food",
+    year: 2016,
+    isSong: true,
+    coverUuid: uuidB
+  }, "fip", NOW_MS + 1500)
+  assert.strictEqual(Model.isCoverUuidReferenced(res2b.favorites, uuidB), true)
+  const afterRemoveOne = Model.removeFavorite(res2b.favorites, "Another Song", "Palehound")
+  assert.strictEqual(Model.isCoverUuidReferenced(afterRemoveOne, uuidB), true)
+
+  // Toggling an existing track removes it and reports its coverUuid
   const res3 = Model.toggleFavorite(res2.favorites, { title: "RADIO FREE EUROPE", artist: "R.E.M." }, "fip", NOW_MS + 2000)
   assert.strictEqual(res3.added, false)
+  assert.strictEqual(res3.coverUuid, uuidA)
   assert.strictEqual(res3.favorites.length, 1)
   assert.strictEqual(res3.favorites[0].title, "Cinnamon")
   assert.strictEqual(Model.isFavorited(res3.favorites, "Radio free Europe", "R.E.M."), false)
+  assert.strictEqual(Model.isCoverUuidReferenced(res3.favorites, uuidA), false)
 
   // Explicit removal
   const res4 = Model.removeFavorite(res3.favorites, "Cinnamon", "Palehound")
   assert.strictEqual(res4.length, 0)
+  assert.strictEqual(Model.isCoverUuidReferenced(res4, uuidB), false)
 }
 
 function testFavoritesSerializationAndSafety() {
+  const validUuid = "cfe2ea7e-92eb-4140-b1f5-260411f5e75d"
   const maliciousJson = JSON.stringify([
     {
       title: '<img src="https://example.invalid/t">Brown Bag',
@@ -234,6 +286,7 @@ function testFavoritesSerializationAndSafety() {
       album: '<b>Right on Brother</b>',
       year: 1970,
       isSong: true,
+      coverUuid: validUuid.toUpperCase(),
       station: "../../etc/passwd",
       savedAt: NOW_MS
     },
@@ -247,6 +300,13 @@ function testFavoritesSerializationAndSafety() {
       savedAt: NOW_MS
     },
     {
+      title: "Legacy Track Without Cover",
+      artist: "Some Artist",
+      coverUuid: "../../etc/passwd",
+      coverUrl: "https://evil.invalid/tracker.png",
+      savedAt: NOW_MS
+    },
+    {
       title: "",
       artist: "",
       savedAt: NOW_MS
@@ -254,19 +314,24 @@ function testFavoritesSerializationAndSafety() {
   ])
 
   const parsed = Model.parseFavoritesJson(maliciousJson, NOW_MS)
-  assert.strictEqual(parsed.length, 1)
+  assert.strictEqual(parsed.length, 2)
   assert.strictEqual(parsed[0].title, "Brown Bag")
   assert.strictEqual(parsed[0].artist, "Boogaloo Joe Jones")
   assert.strictEqual(parsed[0].album, "Right on Brother")
+  assert.strictEqual(parsed[0].coverUuid, validUuid)
   assert.strictEqual(parsed[0].station, "fip")
   assert.strictEqual(parsed[0].stationName, "FIP")
   assert(!parsed[0].title.includes("<") && !parsed[0].artist.includes("<"))
+  assert.strictEqual(parsed[1].title, "Legacy Track Without Cover")
+  assert.strictEqual(parsed[1].coverUuid, "")
 
   // Round-trip serialization
   const serialized = Model.serializeFavorites(parsed)
   const reparsed = Model.parseFavoritesJson(serialized, NOW_MS)
-  assert.strictEqual(reparsed.length, 1)
+  assert.strictEqual(reparsed.length, 2)
   assert.strictEqual(reparsed[0].title, "Brown Bag")
+  assert.strictEqual(reparsed[0].coverUuid, validUuid)
+  assert.strictEqual(reparsed[1].coverUuid, "")
 
   // Malformed and oversized files
   assert.deepStrictEqual(Model.parseFavoritesJson("{bad json", NOW_MS), [])

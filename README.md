@@ -8,7 +8,7 @@ An [Omarchy](https://omarchy.org/) shell bar widget plugin that shows what song 
 
 ![FIP Radio favorites tab](screenshots/favorites-popup.png)
 
-*Favorites tab listing saved tracks with artist, album, release year, saved date, click-to-copy, copy-all, and remove actions.*
+*Favorites tab listing saved tracks with locally cached cover thumbnails, artist, album, release year, saved date, click-to-copy, copy-all, and remove actions.*
 
 ![FIP Radio bar widget and live tooltip](screenshots/bar-tooltip.png)
 
@@ -19,7 +19,7 @@ An [Omarchy](https://omarchy.org/) shell bar widget plugin that shows what song 
 - **Live bar indicator** showing the song currently on air (`Title · Artist`), or the active show during hosted live programs.
 - **Now-playing popup card** with album/show cover art (loaded lazily only while open), title, artist, album, release year, and recently played tracks.
 - **Quick actions** to favorite/unfavorite the current or any recent track, refresh immediately, copy a track to the clipboard via `wl-copy`, or open FIP's *Titres diffusés* page in your browser.
-- **Saved favorites** tab inside the popup to browse, copy (individually or all at once), and remove saved tracks, stored locally as JSON in `~/.local/share/fip-radio/favorites.json` (respecting `$XDG_DATA_HOME`).
+- **Saved favorites** tab inside the popup to browse, copy (individually or all at once), and remove saved tracks with their cover art thumbnails, stored locally as JSON in `~/.local/share/fip-radio/favorites.json` with cached cover thumbnails in `~/.local/share/fip-radio/covers/` (respecting `$XDG_DATA_HOME`).
 - **Supports FIP & all 12 FIP webradios** (`fip`, `fip_rock`, `fip_jazz`, `fip_groove`, `fip_world`, `fip_nouveautes`, `fip_reggae`, `fip_electro`, `fip_metal`, `fip_pop`, `fip_hiphop`, `fip_sacre_francais`, `fip_cultes`).
 - **Configurable background refresh** with an inline toggle switch in the popup card.
 - **Safe by design**: all remote text is rendered with `Text.PlainText`, markup is neutralized for tooltips and labels, cover art URLs are built strictly from validated Radio France UUIDs, external commands use argv arrays without shell interpolation, and responses are bounded in size.
@@ -81,7 +81,7 @@ All runtime tools are standard on Omarchy (no extra packages required):
 
 ## Network Access
 
-When enabled, the plugin periodically fetches live track metadata over HTTPS (`--proto =https --tlsv1.2`) from Radio France's public livemeta endpoint (`https://api.radiofrance.fr/livemeta/pull/<stationId>`) using `curl` with an 8-second timeout and a 64 KiB response-size limit. When the popup card is open, cover artwork is loaded on demand from `https://www.radiofrance.fr/pikapi/images/<uuid>/240x240`. Background refresh can be disabled at any time from the toggle switch in the popup card or via `autoRefresh: false`.
+When enabled, the plugin periodically fetches live track metadata over HTTPS (`--proto =https --tlsv1.2`) from Radio France's public livemeta endpoint (`https://api.radiofrance.fr/livemeta/pull/<stationId>`) using `curl` with an 8-second timeout and a 64 KiB response-size limit. When the popup card is open, cover artwork is loaded on demand from `https://www.radiofrance.fr/pikapi/images/<uuid>/240x240`. When you save a favorite track, its `120x120` cover thumbnail is downloaded over HTTPS (bounded to 64 KiB) and cached locally under `~/.local/share/fip-radio/covers/<uuid>.webp`, and deleted automatically when no saved favorite references it. Background refresh can be disabled at any time from the toggle switch in the popup card or via `autoRefresh: false`.
 
 ## Development & Testing
 

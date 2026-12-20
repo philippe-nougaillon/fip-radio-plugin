@@ -12,6 +12,7 @@ var MAX_LABEL_LENGTH = 80
 var MAX_RECENT_TRACKS = 3
 var MAX_FAVORITES = 200
 var MAX_FAVORITES_FILE_LENGTH = 262144
+var MAX_COVER_FILE_BYTES = 65536
 var MIN_TIMESTAMP_SEC = 1500000000
 var MAX_FUTURE_SKEW_SEC = 86400 * 2
 var MIN_RELEASE_YEAR = 1900
@@ -108,11 +109,29 @@ function validateUuid(rawUuid) {
   return s.toLowerCase()
 }
 
-function buildCoverUrl(coverUuid, visualField) {
+function extractCoverUuid(coverUuid, visualField, coverUrl) {
   var uuid = validateUuid(coverUuid)
-  if (uuid === "") uuid = validateUuid(visualField)
+  if (uuid !== "") return uuid
+  uuid = validateUuid(visualField)
+  if (uuid !== "") return uuid
+  var rawUrl = String(coverUrl === undefined || coverUrl === null ? "" : coverUrl).replace(/^\s+|\s+$/g, "")
+  var match = /^https:\/\/www\.radiofrance\.fr\/pikapi\/images\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(?:120x120|240x240)$/i.exec(rawUrl)
+  if (match && match[1]) return match[1].toLowerCase()
+  return ""
+}
+
+function buildCoverUrl(coverUuid, visualField, size) {
+  var uuid = extractCoverUuid(coverUuid, visualField)
   if (uuid === "") return ""
-  return PIKAPI_IMAGE_BASE + uuid + "/240x240"
+  var dim = size === "120x120" ? "120x120" : "240x240"
+  return PIKAPI_IMAGE_BASE + uuid + "/" + dim
+}
+
+function buildCoverThumbnailPath(coversDir, coverUuid) {
+  var dir = String(coversDir === undefined || coversDir === null ? "" : coversDir).replace(/\/+$/, "")
+  var uuid = validateUuid(coverUuid)
+  if (dir === "" || uuid === "") return ""
+  return dir + "/" + uuid + ".webp"
 }
 
 function validateYear(rawYear) {
@@ -168,7 +187,8 @@ function normalizeStep(step, nowMs) {
   var album = isSong ? neutralizeMarkup(step.titreAlbum, MAX_ALBUM_LENGTH) : ""
   var year = isSong ? validateYear(step.anneeEditionMusique) : 0
   var label = isSong ? neutralizeMarkup(step.label, MAX_LABEL_LENGTH) : ""
-  var coverUrl = buildCoverUrl(step.coverUuid, step.visual)
+  var coverUuid = extractCoverUuid(step.coverUuid, step.visual)
+  var coverUrl = buildCoverUrl(coverUuid, "")
   var startSec = validateTimestamp(step.start, nowMs)
   var endSec = validateTimestamp(step.end, nowMs)
 
@@ -179,6 +199,7 @@ function normalizeStep(step, nowMs) {
     album: album,
     year: year,
     label: label,
+    coverUuid: coverUuid,
     coverUrl: coverUrl,
     startSec: startSec,
     endSec: endSec
@@ -360,6 +381,7 @@ function normalizeFavorite(raw, nowMs) {
   var isSong = raw.isSong !== false
   var album = isSong ? neutralizeMarkup(raw.album, MAX_ALBUM_LENGTH) : ""
   var year = isSong ? validateYear(raw.year) : 0
+  var coverUuid = extractCoverUuid(raw.coverUuid, raw.visual, raw.coverUrl)
   var station = resolveStation(raw.station)
   var savedAt = validateSavedAtMs(raw.savedAt, nowMs)
 
@@ -369,6 +391,7 @@ function normalizeFavorite(raw, nowMs) {
     album: album,
     year: year,
     isSong: isSong,
+    coverUuid: coverUuid,
     station: station.key,
     stationName: station.name,
     savedAt: savedAt
@@ -428,7 +451,7 @@ function isFavorited(favorites, title, artist) {
 
 function toggleFavorite(favorites, track, stationKey, nowMs) {
   var list = Array.isArray(favorites) ? favorites.slice() : []
-  if (!track || typeof track !== "object") return { favorites: list, added: false }
+  if (!track || typeof track !== "object") return { favorites: list, added: false, coverUuid: "" }
 
   var normalized = normalizeFavorite({
     title: track.title,
@@ -436,31 +459,36 @@ function toggleFavorite(favorites, track, stationKey, nowMs) {
     album: track.album,
     year: track.year,
     isSong: track.isSong,
+    coverUuid: track.coverUuid,
+    visual: track.visual,
+    coverUrl: track.coverUrl,
     station: track.station || stationKey,
     savedAt: nowMs === undefined || nowMs === null ? Date.now() : nowMs
   }, nowMs)
-  if (!normalized) return { favorites: list, added: false }
+  if (!normalized) return { favorites: list, added: false, coverUuid: "" }
 
   var targetKey = favoriteKey(normalized.title, normalized.artist)
   var next = []
   var existed = false
+  var removedCoverUuid = ""
   for (var i = 0; i < list.length; i++) {
     var item = list[i]
     if (!item) continue
     if (favoriteKey(item.title, item.artist) === targetKey) {
       existed = true
+      removedCoverUuid = extractCoverUuid(item.coverUuid, item.visual, item.coverUrl)
       continue
     }
     next.push(item)
   }
 
   if (existed) {
-    return { favorites: next, added: false }
+    return { favorites: next, added: false, coverUuid: removedCoverUuid || normalized.coverUuid }
   }
 
   next.unshift(normalized)
   if (next.length > MAX_FAVORITES) next = next.slice(0, MAX_FAVORITES)
-  return { favorites: next, added: true }
+  return { favorites: next, added: true, coverUuid: normalized.coverUuid }
 }
 
 function removeFavorite(favorites, title, artist) {
@@ -475,6 +503,17 @@ function removeFavorite(favorites, title, artist) {
     next.push(item)
   }
   return next
+}
+
+function isCoverUuidReferenced(favorites, coverUuid) {
+  var target = validateUuid(coverUuid)
+  if (target === "" || !Array.isArray(favorites)) return false
+  for (var i = 0; i < favorites.length; i++) {
+    var item = favorites[i]
+    if (!item) continue
+    if (extractCoverUuid(item.coverUuid, item.visual, item.coverUrl) === target) return true
+  }
+  return false
 }
 
 function formatFavoriteSubtitle(artist, album, year, stationName) {
@@ -515,6 +554,7 @@ if (typeof module !== "undefined") {
     MAX_RECENT_TRACKS: MAX_RECENT_TRACKS,
     MAX_FAVORITES: MAX_FAVORITES,
     MAX_FAVORITES_FILE_LENGTH: MAX_FAVORITES_FILE_LENGTH,
+    MAX_COVER_FILE_BYTES: MAX_COVER_FILE_BYTES,
     STATIONS: STATIONS,
     resolveStation: resolveStation,
     livemetaUrl: livemetaUrl,
@@ -523,7 +563,9 @@ if (typeof module !== "undefined") {
     clampBarChars: clampBarChars,
     neutralizeMarkup: neutralizeMarkup,
     validateUuid: validateUuid,
+    extractCoverUuid: extractCoverUuid,
     buildCoverUrl: buildCoverUrl,
+    buildCoverThumbnailPath: buildCoverThumbnailPath,
     validateYear: validateYear,
     validateTimestamp: validateTimestamp,
     parseLivemetaResponse: parseLivemetaResponse,
@@ -538,6 +580,7 @@ if (typeof module !== "undefined") {
     isFavorited: isFavorited,
     toggleFavorite: toggleFavorite,
     removeFavorite: removeFavorite,
+    isCoverUuidReferenced: isCoverUuidReferenced,
     formatFavoriteSubtitle: formatFavoriteSubtitle,
     formatFavoritesForCopy: formatFavoritesForCopy
   }

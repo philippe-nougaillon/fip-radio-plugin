@@ -27,6 +27,7 @@ BarWidget {
   property string currentArtist: ""
   property string currentAlbum: ""
   property int currentYear: 0
+  property string currentCoverUuid: ""
   property string currentCoverUrl: ""
   property var recentTracks: []
   property var favorites: []
@@ -36,6 +37,9 @@ BarWidget {
   property bool _favoritesDirReady: false
   property string _pendingFavoritesJson: ""
   property string _lastWrittenFavoritesJson: ""
+  property var _coverDownloadQueue: []
+  property string _activeCoverDownloadUuid: ""
+  property var _attemptedMissingCovers: ({})
   property string feedbackText: ""
 
   // Local optimistic state for autoRefresh so toggling responds immediately
@@ -48,6 +52,7 @@ BarWidget {
     return base + "/fip-radio"
   }
   readonly property string favoritesPath: favoritesDir + "/favorites.json"
+  readonly property string coversDir: favoritesDir + "/covers"
 
   readonly property var stationInfo: Model.resolveStation(setting("station", "fip"))
   readonly property bool autoRefresh: autoRefreshOverride !== null
@@ -153,10 +158,74 @@ BarWidget {
     }
   }
 
+  function enqueueCoverDownload(rawUuid) {
+    var uuid = Model.validateUuid(rawUuid)
+    if (uuid === "") return
+    if (root._activeCoverDownloadUuid === uuid) return
+    if (root._coverDownloadQueue.indexOf(uuid) !== -1) return
+    var nextQueue = root._coverDownloadQueue.slice()
+    nextQueue.push(uuid)
+    root._coverDownloadQueue = nextQueue
+    root.drainCoverDownloadQueue()
+  }
+
+  function requestMissingCover(rawUuid) {
+    var uuid = Model.validateUuid(rawUuid)
+    if (uuid === "") return
+    if (root._attemptedMissingCovers[uuid]) return
+    var nextMap = Object.assign({}, root._attemptedMissingCovers)
+    nextMap[uuid] = true
+    root._attemptedMissingCovers = nextMap
+    root.enqueueCoverDownload(uuid)
+  }
+
+  function drainCoverDownloadQueue() {
+    if (coverDownloadProc.running) return
+    if (!Array.isArray(root._coverDownloadQueue) || root._coverDownloadQueue.length === 0) return
+    var nextQueue = root._coverDownloadQueue.slice()
+    var uuid = Model.validateUuid(nextQueue.shift())
+    root._coverDownloadQueue = nextQueue
+    if (uuid === "") {
+      Qt.callLater(root.drainCoverDownloadQueue)
+      return
+    }
+    var destPath = Model.buildCoverThumbnailPath(root.coversDir, uuid)
+    var url = Model.buildCoverUrl(uuid, "", "120x120")
+    if (destPath === "" || url === "") {
+      Qt.callLater(root.drainCoverDownloadQueue)
+      return
+    }
+    root._activeCoverDownloadUuid = uuid
+    coverDownloadProc.command = [
+      "sh", "-c",
+      "mkdir -p -- \"$1\" && [ -s \"$2\" ] && exit 0; tmp=\"$2.tmp.$$\"; if curl -fsS --proto =https --tlsv1.2 --max-time 8 --max-filesize \"$4\" -o \"$tmp\" -- \"$3\" && [ -s \"$tmp\" ]; then mv -f -- \"$tmp\" \"$2\"; else rm -f -- \"$tmp\"; exit 1; fi",
+      "sh",
+      root.coversDir,
+      destPath,
+      url,
+      String(Model.MAX_COVER_FILE_BYTES)
+    ]
+    coverDownloadProc.running = true
+  }
+
+  function deleteCachedCoverIfUnused(rawUuid) {
+    var uuid = Model.validateUuid(rawUuid)
+    if (uuid === "") return
+    if (Model.isCoverUuidReferenced(root.favorites, uuid)) return
+    var destPath = Model.buildCoverThumbnailPath(root.coversDir, uuid)
+    if (destPath === "") return
+    Util.execArgv(["rm", "-f", "--", destPath])
+  }
+
   function toggleFavoriteTrack(track) {
     var result = Model.toggleFavorite(root.favorites, track, root.stationInfo.key, Date.now())
     root.favorites = result.favorites
     root.saveFavorites()
+    if (result.added && result.coverUuid !== "") {
+      root.enqueueCoverDownload(result.coverUuid)
+    } else if (!result.added && result.coverUuid !== "") {
+      root.deleteCachedCoverIfUnused(result.coverUuid)
+    }
     root.showFeedback(result.added ? strings.t("popup.addedToFavorites") : strings.t("popup.removedFromFavorites"))
     return result.added
   }
@@ -168,14 +237,30 @@ BarWidget {
       artist: root.safeArtist,
       album: root.currentAlbum,
       year: root.currentYear,
-      isSong: root.isSong
+      isSong: root.isSong,
+      coverUuid: root.currentCoverUuid,
+      coverUrl: root.currentCoverUrl
     })
     return added ? "added" : "removed"
   }
 
-  function removeFavoriteTrack(title, artist) {
+  function removeFavoriteTrack(title, artist, coverUuid) {
+    var targetCoverUuid = Model.validateUuid(coverUuid)
+    if (targetCoverUuid === "") {
+      var targetKey = Model.favoriteKey(title, artist)
+      for (var i = 0; i < root.favorites.length; i++) {
+        var item = root.favorites[i]
+        if (item && Model.favoriteKey(item.title, item.artist) === targetKey) {
+          targetCoverUuid = Model.validateUuid(item.coverUuid)
+          break
+        }
+      }
+    }
     root.favorites = Model.removeFavorite(root.favorites, title, artist)
     root.saveFavorites()
+    if (targetCoverUuid !== "") {
+      root.deleteCachedCoverIfUnused(targetCoverUuid)
+    }
     root.showFeedback(strings.t("popup.removedFromFavorites"))
   }
 
@@ -285,6 +370,7 @@ BarWidget {
         root.currentArtist = parsed.current.artist
         root.currentAlbum = parsed.current.album
         root.currentYear = parsed.current.year
+        root.currentCoverUuid = parsed.current.coverUuid
         root.currentCoverUrl = parsed.current.coverUrl
         root.recentTracks = parsed.recent
         root.lastUpdatedMs = Date.now()
@@ -330,6 +416,14 @@ BarWidget {
           favoritesFile.setText(payload)
         }
       }
+    }
+  }
+
+  Process {
+    id: coverDownloadProc
+    onExited: function(exitCode) {
+      root._activeCoverDownloadUuid = ""
+      Qt.callLater(root.drainCoverDownloadQueue)
     }
   }
 
@@ -607,6 +701,7 @@ BarWidget {
               readonly property string rowAlbum: modelData ? Model.neutralizeMarkup(modelData.album, Model.MAX_ALBUM_LENGTH) : ""
               readonly property int rowYear: modelData ? Model.validateYear(modelData.year) : 0
               readonly property bool rowIsSong: !!(modelData && modelData.isSong)
+              readonly property string rowCoverUuid: modelData ? Model.extractCoverUuid(modelData.coverUuid, "", modelData.coverUrl) : ""
               readonly property string rowTime: modelData ? root.formatTrackTime(modelData.startSec) : ""
               readonly property bool rowFavorited: Model.isFavorited(root.favorites, rowTitle, rowArtist)
               property bool favHovered: false
@@ -685,7 +780,8 @@ BarWidget {
                     artist: trackRow.rowArtist,
                     album: trackRow.rowAlbum,
                     year: trackRow.rowYear,
-                    isSong: trackRow.rowIsSong
+                    isSong: trackRow.rowIsSong,
+                    coverUuid: trackRow.rowCoverUuid
                   })
                 }
               }
@@ -842,6 +938,8 @@ BarWidget {
                 readonly property string rowTitle: modelData ? Model.neutralizeMarkup(modelData.title, Model.MAX_TITLE_LENGTH) : ""
                 readonly property string rowArtist: modelData ? Model.neutralizeMarkup(modelData.artist, Model.MAX_ARTIST_LENGTH) : ""
                 readonly property bool rowIsSong: !modelData || modelData.isSong !== false
+                readonly property string rowCoverUuid: modelData ? Model.extractCoverUuid(modelData.coverUuid, "", modelData.coverUrl) : ""
+                readonly property string rowCoverPath: rowCoverUuid !== "" ? Model.buildCoverThumbnailPath(root.coversDir, rowCoverUuid) : ""
                 readonly property string rowSubtitle: modelData
                   ? Model.formatFavoriteSubtitle(modelData.artist, modelData.album, modelData.year, modelData.stationName)
                   : ""
@@ -849,7 +947,7 @@ BarWidget {
                 property bool removeHovered: false
 
                 width: favListColumn.width
-                height: favInner.implicitHeight + Style.space(8)
+                height: Math.max(favInner.implicitHeight, Style.space(36)) + Style.space(8)
                 radius: Style.spacing.labelGap
                 color: (favRowMouse.containsMouse || removeHovered) ? Style.selectedFillFor(root.foreground, Commons.Color.accent) : "transparent"
                 borderSpec: (favRowMouse.containsMouse || removeHovered)
@@ -869,9 +967,47 @@ BarWidget {
                   anchors.left: parent.left
                   anchors.right: parent.right
                   anchors.verticalCenter: parent.verticalCenter
-                  anchors.leftMargin: Style.space(8)
+                  anchors.leftMargin: Style.space(6)
                   anchors.rightMargin: Style.space(6)
-                  spacing: Style.space(6)
+                  spacing: Style.space(8)
+
+                  BorderSurface {
+                    Layout.preferredWidth: Style.space(36)
+                    Layout.preferredHeight: Style.space(36)
+                    Layout.alignment: Qt.AlignVCenter
+                    radius: Style.spacing.labelGap
+                    color: Style.normalFillFor(root.foreground, Commons.Color.accent)
+                    borderSpec: Border.controlSpec("normal", root.foreground, Commons.Color.accent)
+
+                    SizedImage {
+                      id: favCover
+                      anchors.fill: parent
+                      anchors.margins: Style.space(1)
+                      crop: true
+                      cache: false
+                      url: popup.visible
+                        && root.activeTab === "favorites"
+                        && favRow.rowCoverPath !== ""
+                        && root._activeCoverDownloadUuid !== favRow.rowCoverUuid
+                        ? Util.fileUrl(favRow.rowCoverPath)
+                        : ""
+                      visible: String(url) !== ""
+                      onStatusChanged: {
+                        if (status === Image.Error && favRow.rowCoverUuid !== "") {
+                          root.requestMissingCover(favRow.rowCoverUuid)
+                        }
+                      }
+                    }
+
+                    PlainText {
+                      anchors.centerIn: parent
+                      visible: favCover.status !== Image.Ready
+                      text: "󰐹"
+                      color: root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.body
+                    }
+                  }
 
                   ColumnLayout {
                     Layout.fillWidth: true
@@ -914,7 +1050,7 @@ BarWidget {
                     tooltipText: Model.neutralizeMarkup(strings.t("popup.removeFavoriteTooltip"), 80)
                     Layout.alignment: Qt.AlignVCenter
                     onHovered: function(h) { favRow.removeHovered = h }
-                    onClicked: root.removeFavoriteTrack(favRow.rowTitle, favRow.rowArtist)
+                    onClicked: root.removeFavoriteTrack(favRow.rowTitle, favRow.rowArtist, favRow.rowCoverUuid)
                   }
                 }
 
