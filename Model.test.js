@@ -1,6 +1,8 @@
 "use strict"
 
 const assert = require("assert")
+const fs = require("fs")
+const path = require("path")
 const Model = require("./Model.js")
 
 const NOW_MS = 1796926200 * 1000
@@ -356,6 +358,47 @@ function testFavoritesSerializationAndSafety() {
   )
 }
 
+function testI18nCatalogs() {
+  const i18nDir = path.join(__dirname, "i18n")
+  const files = fs.readdirSync(i18nDir).filter((f) => f.endsWith(".json")).sort()
+  assert(files.includes("en.json"))
+  assert(files.includes("fr.json"))
+  assert(files.includes("de.json"))
+  assert(files.includes("es.json"))
+  assert(files.includes("ar.json"))
+
+  const en = JSON.parse(fs.readFileSync(path.join(i18nDir, "en.json"), "utf8"))
+  const enKeys = Object.keys(en).sort()
+  const requiredPlurals = {
+    en: ["one", "other"],
+    fr: ["one", "other"],
+    de: ["one", "other"],
+    es: ["one", "many", "other"],
+    ar: ["zero", "one", "two", "few", "many", "other"]
+  }
+
+  for (const file of files) {
+    const code = file.replace(/\.json$/, "")
+    const cat = JSON.parse(fs.readFileSync(path.join(i18nDir, file), "utf8"))
+    assert.deepStrictEqual(Object.keys(cat).sort(), enKeys, `Key mismatch in ${file}`)
+    for (const key of enKeys) {
+      if (typeof en[key] === "string") {
+        assert.strictEqual(typeof cat[key], "string", `${file}:${key} must be a string`)
+        assert(cat[key].length > 0, `${file}:${key} must not be empty`)
+        const expectedPlaceholders = (en[key].match(/%\d+/g) || []).sort()
+        const actualPlaceholders = (cat[key].match(/%\d+/g) || []).sort()
+        assert.deepStrictEqual(actualPlaceholders, expectedPlaceholders, `Placeholder mismatch in ${file}:${key}`)
+      } else {
+        assert.strictEqual(typeof cat[key], "object", `${file}:${key} must be a plural object`)
+        for (const form of requiredPlurals[code] || ["other"]) {
+          assert.strictEqual(typeof cat[key][form], "string", `${file}:${key}.${form} missing`)
+          assert(cat[key][form].length > 0, `${file}:${key}.${form} must not be empty`)
+        }
+      }
+    }
+  }
+}
+
 testResolveStation()
 testClamps()
 testNeutralizeMarkup()
@@ -366,5 +409,6 @@ testOversizedAndMalformedResponses()
 testTooltipSafetySink()
 testFavoritesToggleAndDedupe()
 testFavoritesSerializationAndSafety()
+testI18nCatalogs()
 
 console.log("All phil.fip-radio Model tests passed!")

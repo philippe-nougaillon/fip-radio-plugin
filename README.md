@@ -23,7 +23,7 @@ An [Omarchy](https://omarchy.org/) shell bar widget plugin that shows what song 
 - **Supports FIP & all 12 FIP webradios** (`fip`, `fip_rock`, `fip_jazz`, `fip_groove`, `fip_world`, `fip_nouveautes`, `fip_reggae`, `fip_electro`, `fip_metal`, `fip_pop`, `fip_hiphop`, `fip_sacre_francais`, `fip_cultes`).
 - **Configurable background refresh** with an inline toggle switch in the popup card.
 - **Safe by design**: all remote text is rendered with `Text.PlainText`, markup is neutralized for tooltips and labels, cover art URLs are built strictly from validated Radio France UUIDs, external commands use argv arrays without shell interpolation, and responses are bounded in size.
-- **Translatable** via Omarchy's `i18n/` catalog system (ships with English in `i18n/en.json` and French in `i18n/fr.json`).
+- **Translatable** via Omarchy's `i18n/` catalog system (ships with English, French, German, Spanish, and Arabic in `i18n/`).
 
 ## Installation
 
