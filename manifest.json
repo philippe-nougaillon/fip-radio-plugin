@@ -23,7 +23,7 @@
       "music"
     ],
     "allowMultiple": false,
-    "defaultSection": "left",
+    "defaultSection": "right",
     "defaults": {
       "station": "fip",
       "autoRefresh": true,
